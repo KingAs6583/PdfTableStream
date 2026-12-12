@@ -3,7 +3,11 @@ package com.fidluc.pdftablestream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.zip.Deflater
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -314,6 +318,248 @@ class PdfTableStreamTest {
         }
 
         w("trailer\n<< /Root 1 0 R >>\n%%EOF\n")
+        return out.toByteArray()
+    }
+
+    @Test
+    fun `decrypts V2 R3 RC4-128 password-protected PDF and rejects missing or wrong password`() {
+        val content = compressFlate(
+            """
+            BT
+            /F1 10 Tf
+            1 0 0 1 50 700 Tm (Date) Tj
+            1 0 0 1 180 700 Tm (Narration) Tj
+            1 0 0 1 380 700 Tm (Amount) Tj
+            1 0 0 1 50 680 Tm (12/12/2026) Tj
+            1 0 0 1 180 680 Tm (UPI PAYMENT) Tj
+            1 0 0 1 380 680 Tm (INR 750.00) Tj
+            ET
+            """.trimIndent().toByteArray(Charsets.ISO_8859_1)
+        )
+
+        val pdf = buildEncryptedPdf(
+            contentStream = content,
+            userPassword = "secret-user-123",
+            ownerPassword = "secret-owner-456",
+            useAes = false
+        )
+
+        // Missing password -> throws EncryptedPdfException
+        assertFailsWith<EncryptedPdfException> {
+            ByteArrayInputStream(pdf).readPdfTables { }
+        }
+
+        // Wrong password -> throws EncryptedPdfException
+        assertFailsWith<EncryptedPdfException> {
+            ByteArrayInputStream(pdf).readPdfTables(
+                config = ParserConfig(password = "wrong-pass")
+            ) { }
+        }
+
+        // Correct user password -> extracts rows accurately
+        val tables = mutableListOf<PdfTable>()
+        ByteArrayInputStream(pdf).readPdfTables(
+            config = ParserConfig(password = "secret-user-123")
+        ) { tables.add(it) }
+
+        assertEquals(1, tables.size)
+        assertEquals(1, tables[0].rowCount)
+        assertEquals("12/12/2026", tables[0].rows[0].getString("Date"))
+        assertEquals("UPI PAYMENT", tables[0].rows[0].getString("Narration"))
+        assertEquals(750.0, tables[0].rows[0].getAmount("Amount"))
+
+        // Correct owner password -> also unlocks and extracts rows
+        val ownerTables = mutableListOf<PdfTable>()
+        ByteArrayInputStream(pdf).readPdfTables(
+            config = ParserConfig(password = "secret-owner-456")
+        ) { ownerTables.add(it) }
+        assertEquals(1, ownerTables.size)
+        assertEquals(750.0, ownerTables[0].rows[0].getAmount("Amount"))
+    }
+
+    @Test
+    fun `decrypts V4 R4 AES-128 password-protected PDF`() {
+        val content = compressFlate(
+            """
+            BT
+            /F1 10 Tf
+            1 0 0 1 50 700 Tm (Date) Tj
+            1 0 0 1 180 700 Tm (Particulars) Tj
+            1 0 0 1 380 700 Tm (Balance) Tj
+            1 0 0 1 50 680 Tm (12/12/2026) Tj
+            1 0 0 1 180 680 Tm (SALARY CREDIT) Tj
+            1 0 0 1 380 680 Tm (50,000.25 Cr) Tj
+            ET
+            """.trimIndent().toByteArray(Charsets.ISO_8859_1)
+        )
+
+        val pdf = buildEncryptedPdf(
+            contentStream = content,
+            userPassword = "aes-pass-2026",
+            ownerPassword = "aes-owner-2026",
+            useAes = true
+        )
+
+        val tables = mutableListOf<PdfTable>()
+        ByteArrayInputStream(pdf).readPdfTables(
+            config = ParserConfig(password = "aes-pass-2026")
+        ) { tables.add(it) }
+
+        assertEquals(1, tables.size)
+        assertEquals(1, tables[0].rowCount)
+        assertEquals("SALARY CREDIT", tables[0].rows[0].getString("Particulars"))
+        assertEquals(50000.25, tables[0].rows[0].getAmount("Balance"))
+    }
+
+    @Test
+    fun `unlocks owner-only encrypted PDF automatically when user password is empty`() {
+        val content = compressFlate(
+            """
+            BT
+            /F1 10 Tf
+            1 0 0 1 50 700 Tm (Date) Tj
+            1 0 0 1 180 700 Tm (Description) Tj
+            1 0 0 1 380 700 Tm (Amount) Tj
+            1 0 0 1 50 680 Tm (01/12/2026) Tj
+            1 0 0 1 180 680 Tm (ATM WITHDRAWAL) Tj
+            1 0 0 1 380 680 Tm (2,000.00 Dr) Tj
+            ET
+            """.trimIndent().toByteArray(Charsets.ISO_8859_1)
+        )
+
+        val pdf = buildEncryptedPdf(
+            contentStream = content,
+            userPassword = "",
+            ownerPassword = "owner-permissions-only",
+            useAes = false
+        )
+
+        val tables = mutableListOf<PdfTable>()
+        ByteArrayInputStream(pdf).readPdfTables { tables.add(it) }
+
+        assertEquals(1, tables.size)
+        assertEquals("ATM WITHDRAWAL", tables[0].rows[0].getString("Description"))
+        assertEquals(2000.0, tables[0].rows[0].getAmount("Amount"))
+    }
+
+    private fun buildEncryptedPdf(
+        contentStream: ByteArray,
+        userPassword: String,
+        ownerPassword: String,
+        useAes: Boolean
+    ): ByteArray {
+        val padding = byteArrayOf(
+            0x28, 0xBF.toByte(), 0x4E, 0x5E, 0x4E, 0x75, 0x8A.toByte(), 0x41,
+            0x64, 0x00, 0x4E, 0x56, 0xFF.toByte(), 0xFA.toByte(), 0x01, 0x08,
+            0x2E, 0x2E, 0x00, 0xB6.toByte(), 0xD0.toByte(), 0x68, 0x3E, 0x80.toByte(),
+            0x2F, 0x0C, 0xA9.toByte(), 0xFE.toByte(), 0x64, 0x53, 0x69, 0x7A
+        )
+
+        fun pad(pw: String): ByteArray {
+            val raw = pw.toByteArray(Charsets.ISO_8859_1)
+            val out = ByteArray(32)
+            val n = minOf(raw.size, 32)
+            System.arraycopy(raw, 0, out, 0, n)
+            if (n < 32) System.arraycopy(padding, 0, out, n, 32 - n)
+            return out
+        }
+
+        fun rc4Crypt(key: ByteArray, input: ByteArray): ByteArray {
+            val cipher = Cipher.getInstance("ARCFOUR")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "ARCFOUR"))
+            return cipher.doFinal(input)
+        }
+
+        fun toHex(bytes: ByteArray): String = bytes.joinToString("") { "%02X".format(it) }
+
+        val md5 = MessageDigest.getInstance("MD5")
+        val id0 = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+        val permissions = -4 // standard print-allowed permissions
+        val r = if (useAes) 4 else 3
+        val v = if (useAes) 4 else 2
+
+        // Compute /O (Algorithm 3)
+        var ownerDigest = md5.digest(pad(ownerPassword))
+        repeat(50) {
+            md5.reset()
+            ownerDigest = md5.digest(ownerDigest)
+        }
+        val ownerRc4Key = ownerDigest.copyOf(16)
+        var oBytes = rc4Crypt(ownerRc4Key, pad(userPassword))
+        for (i in 1..19) {
+            val tempKey = ByteArray(16) { j -> (ownerRc4Key[j].toInt() xor i).toByte() }
+            oBytes = rc4Crypt(tempKey, oBytes)
+        }
+
+        // Compute file key (Algorithm 2)
+        md5.reset()
+        md5.update(pad(userPassword))
+        md5.update(oBytes)
+        md5.update(byteArrayOf(
+            (permissions and 0xFF).toByte(),
+            ((permissions ushr 8) and 0xFF).toByte(),
+            ((permissions ushr 16) and 0xFF).toByte(),
+            ((permissions ushr 24) and 0xFF).toByte()
+        ))
+        md5.update(id0)
+        var fileDigest = md5.digest()
+        repeat(50) {
+            md5.reset()
+            md5.update(fileDigest, 0, 16)
+            fileDigest = md5.digest()
+        }
+        val fileKey = fileDigest.copyOf(16)
+
+        // Compute /U (Algorithm 5)
+        md5.reset()
+        md5.update(padding)
+        md5.update(id0)
+        var uHash = rc4Crypt(fileKey, md5.digest())
+        for (i in 1..19) {
+            val tempKey = ByteArray(16) { j -> (fileKey[j].toInt() xor i).toByte() }
+            uHash = rc4Crypt(tempKey, uHash)
+        }
+        val uBytes = uHash + ByteArray(16)
+
+        // Encrypt content stream (obj 4, gen 0)
+        md5.reset()
+        md5.update(fileKey)
+        md5.update(byteArrayOf(4, 0, 0, 0, 0))
+        if (useAes) md5.update(byteArrayOf(0x73, 0x41, 0x6C, 0x54))
+        val objKey = md5.digest().copyOf(16)
+
+        val encryptedStream = if (useAes) {
+            val iv = ByteArray(16) { it.toByte() }
+            val padLen = 16 - (contentStream.size % 16)
+            val padded = contentStream + ByteArray(padLen) { padLen.toByte() }
+            val cipher = Cipher.getInstance("AES/CBC/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(objKey, "AES"), IvParameterSpec(iv))
+            iv + cipher.doFinal(padded)
+        } else {
+            rc4Crypt(objKey, contentStream)
+        }
+
+        val out = ByteArrayOutputStream()
+        fun w(s: String) = out.write(s.toByteArray(Charsets.ISO_8859_1))
+
+        w("%PDF-1.4\n")
+        w("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+        w("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+        w("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n")
+        w("4 0 obj\n<< /Filter /FlateDecode /Length ${encryptedStream.size} >>\nstream\n")
+        out.write(encryptedStream)
+        w("\nendstream\nendobj\n")
+
+        val cfBlock = if (useAes) {
+            "/CF << /StdCF << /CFM /AESV2 /Length 16 >> >> /StmF /StdCF /StrF /StdCF "
+        } else {
+            ""
+        }
+        w(
+            "5 0 obj\n<< /Filter /Standard /V $v /R $r /Length 128 /P $permissions " +
+                "$cfBlock/O <${toHex(oBytes)}> /U <${toHex(uBytes)}> >>\nendobj\n"
+        )
+        w("trailer\n<< /Root 1 0 R /Encrypt 5 0 R /ID [<${toHex(id0)}> <${toHex(id0)}>] >>\n%%EOF\n")
         return out.toByteArray()
     }
 

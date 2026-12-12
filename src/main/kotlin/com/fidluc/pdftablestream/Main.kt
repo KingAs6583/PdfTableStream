@@ -10,12 +10,19 @@ import java.util.zip.Deflater
  * Switch between [runSampleDemo] and [runLocalPdfStatement] to test either
  * the built-in synthetic PDF or a real local PDF file.
  */
-fun main() {
+fun main(args: Array<String>) {
+    if (args.isNotEmpty()) {
+        val pdfPath = args[0]
+        val password = args.getOrNull(1)
+        runLocalPdfStatement(pdfPath, password)
+        return
+    }
+
     // Option A: Built-in synthetic multi-page bank statement demo
     runSampleDemo()
 
-    // Option B: Real local PDF file (uncomment and set your local path to test)
-    // runLocalPdfStatement("path/to/statement.pdf")
+    // Option B: Real local PDF file (or pass <pdfPath> [password] as CLI arguments)
+    // runLocalPdfStatement("path/to/statement.pdf", password = "optional-password")
 }
 
 fun runSampleDemo() {
@@ -35,16 +42,17 @@ fun runSampleDemo() {
     }
 }
 
-fun runLocalPdfStatement(pdfPath: String) {
+fun runLocalPdfStatement(pdfPath: String, password: String? = null) {
     val pdfFile = File(pdfPath.trim().trim('"'))
     if (!pdfFile.exists()) {
         println("File not found: ${pdfFile.absolutePath}")
         return
     }
 
+    val config = ParserConfig(password = password)
     try {
         var totalRows = 0
-        pdfFile.readPdfTables { table ->
+        pdfFile.readPdfTables(config = config) { table ->
             println("=== Page ${table.pageNumber} | Headers: ${table.headers} ===")
             table.forEachRow { row ->
                 totalRows++
@@ -54,7 +62,7 @@ fun runLocalPdfStatement(pdfPath: String) {
         println("Done. Total extracted rows: $totalRows")
         if (totalRows == 0) {
             println("\n--- Diagnostic Inspection (0 rows extracted) ---")
-            debugInspectPdf(pdfFile)
+            debugInspectPdf(pdfFile, config)
         }
     } catch (e: EncryptedPdfException) {
         println("PDF is password-protected / encrypted: ${e.message}")
@@ -64,8 +72,7 @@ fun runLocalPdfStatement(pdfPath: String) {
     }
 }
 
-private fun debugInspectPdf(pdfFile: File) {
-    val config = ParserConfig()
+private fun debugInspectPdf(pdfFile: File, config: ParserConfig = ParserConfig()) {
     PdfObjectReader.open(pdfFile, config).use { reader ->
         println(reader.debugSummary())
         val pages = reader.resolvePages()

@@ -30,17 +30,24 @@ internal class PdfObjectReader private constructor(
 ) : Closeable {
 
     private val objectOffsets = HashMap<Int, Long>()
+    private val objectGenerations = HashMap<Int, Int>()
     private val objStmIds = ArrayList<Int>()
     private val embeddedObjects = HashMap<Int, String>()
     private var objStmsLoaded = false
     private var rootObjId: Int? = null
     private var hasEncrypt: Boolean = false
+    private var encryptObjId: Int? = null
+    private var trailerId0: ByteArray? = null
+    private var decryptor: PdfDecryptor? = null
 
     init {
         validateHeader()
         indexObjectsAndTrailer()
         if (hasEncrypt) {
-            throw EncryptedPdfException()
+            val encId = encryptObjId
+                ?: throw EncryptedPdfException("PDF is encrypted (/Encrypt detected without object reference).")
+            val encDict = readObjectHeaderText(encId)
+            decryptor = PdfDecryptor.create(encDict, trailerId0, config.password)
         }
     }
 
@@ -89,6 +96,12 @@ internal class PdfObjectReader private constructor(
                         val trimmed = line.trim()
                         if (trimmed.contains("/Encrypt")) {
                             hasEncrypt = true
+                            ENCRYPT_REF_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()?.let {
+                                encryptObjId = it
+                            }
+                        }
+                        if (trailerId0 == null && trimmed.contains("/ID")) {
+                            PdfDecryptor.extractFirstIdBytes(trimmed)?.let { trailerId0 = it }
                         }
                         if (trimmed.contains("/Root")) {
                             val m = ROOT_REF_REGEX.find(trimmed)
@@ -101,14 +114,19 @@ internal class PdfObjectReader private constructor(
                         val objMatch = OBJ_HEADER_REGEX.find(trimmed)
                         if (objMatch != null) {
                             val objNum = objMatch.groupValues[1].toIntOrNull()
+                            val genNum = objMatch.groupValues[2].toIntOrNull() ?: 0
                             if (objNum != null) {
                                 objectOffsets[objNum] = lineStartOffset
+                                objectGenerations[objNum] = genNum
                                 lastDictSnippet.clear()
                             }
                         }
 
                         if (lastDictSnippet.length < 2048) {
                             lastDictSnippet.append(line).append('\n')
+                            if (trailerId0 == null && lastDictSnippet.contains("/ID")) {
+                                PdfDecryptor.extractFirstIdBytes(lastDictSnippet.toString())?.let { trailerId0 = it }
+                            }
                         }
 
                         if (trimmed == "stream" || trimmed.endsWith(" stream") || trimmed.endsWith(">>stream")) {
@@ -148,7 +166,13 @@ internal class PdfObjectReader private constructor(
 
         if (lineBuf.size() > 0) {
             val tail = lineBuf.toString("ISO-8859-1").trim()
-            if (tail.contains("/Encrypt")) hasEncrypt = true
+            if (tail.contains("/Encrypt")) {
+                hasEncrypt = true
+                ENCRYPT_REF_REGEX.find(tail)?.groupValues?.get(1)?.toIntOrNull()?.let { encryptObjId = it }
+            }
+            if (trailerId0 == null && tail.contains("/ID")) {
+                PdfDecryptor.extractFirstIdBytes(tail)?.let { trailerId0 = it }
+            }
             if (rootObjId == null) {
                 ROOT_REF_REGEX.find(tail)?.groupValues?.get(1)?.toIntOrNull()?.let { rootObjId = it }
             }
@@ -190,7 +214,7 @@ internal class PdfObjectReader private constructor(
             ?: throw InvalidPdfException("Could not locate PDF /Root catalog object.")
 
         val catalogDict = readObjectHeaderText(catalogId)
-        if (catalogDict.contains("/Encrypt")) {
+        if (catalogDict.contains("/Encrypt") && decryptor == null) {
             throw EncryptedPdfException()
         }
 
@@ -429,19 +453,25 @@ internal class PdfObjectReader private constructor(
         val streamStart = offset + streamMarker.dataOffset
         val declaredLen = resolveStreamLength(dictPart)
         val rawBytes = readRawStreamBytes(streamStart, declaredLen, fileLen)
+        val activeDecryptor = decryptor
+        val streamBytes = if (activeDecryptor != null && objId != encryptObjId) {
+            activeDecryptor.decryptStream(objId, objectGenerations[objId] ?: 0, rawBytes)
+        } else {
+            rawBytes
+        }
 
         return if (FLATE_FILTER_REGEX.containsMatchIn(dictPart)) {
-            inflateBounded(rawBytes, config.maxDecompressedStreamBytes)
+            inflateBounded(streamBytes, config.maxDecompressedStreamBytes)
         } else {
-            if (rawBytes.size > config.maxDecompressedStreamBytes) {
+            if (streamBytes.size > config.maxDecompressedStreamBytes) {
                 throw PdfLimitExceededException(
                     limitType = PdfLimitType.STREAM_SIZE,
-                    actualValue = rawBytes.size.toLong(),
+                    actualValue = streamBytes.size.toLong(),
                     maxValue = config.maxDecompressedStreamBytes.toLong(),
                     message = "Uncompressed stream obj $objId exceeds maxDecompressedStreamBytes (${config.maxDecompressedStreamBytes})."
                 )
             }
-            rawBytes
+            streamBytes
         }
     }
 
@@ -576,8 +606,9 @@ internal class PdfObjectReader private constructor(
     }
 
     companion object {
-        private val OBJ_HEADER_REGEX = Regex("""^(\d+)\s+\d+\s+obj\b""")
+        private val OBJ_HEADER_REGEX = Regex("""^(\d+)\s+(\d+)\s+obj\b""")
         private val ROOT_REF_REGEX = Regex("""/Root\s+(\d+)\s+\d+\s+R""")
+        private val ENCRYPT_REF_REGEX = Regex("""/Encrypt\s+(\d+)\s+\d+\s+R""")
         private val PAGES_REF_REGEX = Regex("""/Pages\s+(\d+)\s+\d+\s+R""")
         private val KIDS_ARRAY_REGEX = Regex("""/Kids\s*\[(.*?)]""", RegexOption.DOT_MATCHES_ALL)
         private val REF_REGEX = Regex("""(\d+)\s+\d+\s+R""")

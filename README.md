@@ -39,19 +39,19 @@ Add PdfTableStream to your app module `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.github.KingAs6583:PdfTableStream:1.0.0")
+    implementation("com.github.KingAs6583:PdfTableStream:1.1.0")
 }
 ```
 
 ### Option 2: Direct GitHub Releases (JAR)
 
-1. Download `pdftablestream-1.0.0.jar` from the GitHub Releases page.
+1. Download `pdftablestream-1.1.0.jar` from the GitHub Releases page.
 2. Place the JAR into your Android project's `app/libs/` directory.
 3. In `app/build.gradle.kts`, add:
 
 ```kotlin
 dependencies {
-    implementation(files("libs/pdftablestream-1.0.0.jar"))
+    implementation(files("libs/pdftablestream-1.1.0.jar"))
 }
 ```
 

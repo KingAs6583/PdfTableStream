@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.fidluc"
-version = "1.0.0"
+version = "1.1.0"
 
 repositories {
     mavenCentral()
@@ -49,7 +49,7 @@ publishing {
             from(components["java"])
             groupId = "com.fidluc"
             artifactId = "pdftablestream"
-            version = "1.0.0"
+            version = "1.1.0"
 
             pom {
                 name.set("PdfTableStream")

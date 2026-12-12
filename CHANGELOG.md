@@ -5,6 +5,14 @@ All notable changes to `PdfTableStream` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-12
+
+### Added
+- Built-in, zero-dependency decryption (`PdfDecryptor`) for password-protected PDFs (`/V 1`–`/V 4`, `/R 2`–`/R 4`: RC4-40, RC4-128, and AES-128-CBC) using standard `java.security.MessageDigest` and `javax.crypto.Cipher`.
+- `ParserConfig(password = "...")` support for user passwords, owner passwords, and automatic empty-user-password unlocking of permission-locked PDFs.
+- Optional `<pdfPath> [password]` CLI arguments in `Main.kt` for local statement testing.
+- Synthetic unit tests for `/V 2 /R 3` (RC4-128), `/V 4 /R 4` (AES-128-CBC), missing/wrong password rejection (`EncryptedPdfException`), and empty-user-password unlocking.
+
 ## [1.0.0] - 2026-12-11
 
 ### Added

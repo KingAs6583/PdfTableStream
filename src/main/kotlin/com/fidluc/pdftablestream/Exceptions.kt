@@ -9,14 +9,14 @@ open class PdfTableStreamException(
 ) : RuntimeException(message, cause)
 
 /**
- * Thrown when an input PDF is encrypted (/Encrypt entry in trailer or catalog).
+ * Thrown when an input PDF is encrypted (/Encrypt entry in trailer or catalog) and
+ * cannot be unlocked (missing password, wrong password, or unsupported revision).
  *
- * Pure-Kotlin stream parsing cannot decrypt password-protected PDFs without cryptographic
- * key derivation. On Android 15+ you can unlock via PdfRenderer or supply a PdfOcrFallback
- * adapter to extract text from rendered page bitmaps.
+ * Supply `ParserConfig(password = "...")` for Standard Security Handler V1-V4 PDFs,
+ * or on Android 15+ unlock via PdfRenderer / supply a PdfOcrFallback adapter.
  */
 class EncryptedPdfException(
-    message: String = "PDF is encrypted (/Encrypt detected). Unlock the PDF first or supply a PdfOcrFallback adapter.",
+    message: String = "PDF is encrypted (/Encrypt detected). Provide ParserConfig(password = ...), unlock the PDF first, or supply a PdfOcrFallback adapter.",
     cause: Throwable? = null
 ) : PdfTableStreamException(message, cause)
 
@@ -96,7 +96,10 @@ data class ParserConfig(
     val headerKeywords: Set<String> = DEFAULT_HEADER_KEYWORDS,
 
     /** Case-insensitive markers that terminate table row capture on a page. */
-    val footerStopMarkers: Set<String> = DEFAULT_FOOTER_STOP_MARKERS
+    val footerStopMarkers: Set<String> = DEFAULT_FOOTER_STOP_MARKERS,
+
+    /** Optional password (user or owner) for decrypting V1-V4 encrypted PDFs (RC4-40, RC4-128, AES-128). */
+    val password: String? = null
 ) {
     companion object {
         const val DEFAULT_MAX_FILE_SIZE: Long = 50L * 1024L * 1024L // 50 MB
